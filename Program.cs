@@ -276,7 +276,7 @@ namespace StreamLiteApp
             var homeButton = SourceButton("ホーム", youtubeColor);
             homeButton.Click += async (s, e) => await RefreshHomeAsync();
             sourceBar.Controls.Add(homeButton, 0, 3);
-            var subsButton = SourceButton("登録", youtubeColor);
+            var subsButton = SourceButton("登録ch", youtubeColor);
             subsButton.Click += async (s, e) => await RefreshSubscriptionsAsync();
             sourceBar.Controls.Add(subsButton, 1, 3);
             var relatedButton = SourceButton("関連動画", youtubeColor);
@@ -301,7 +301,7 @@ namespace StreamLiteApp
             listBox.BorderStyle = BorderStyle.None;
             listBox.DrawMode = DrawMode.OwnerDrawFixed;
             listBox.HorizontalScrollbar = false;
-            listBox.ItemHeight = 66;
+            listBox.ItemHeight = 92;
             listBox.DrawItem += DrawListItem;
             listBox.DoubleClick += (s, e) => PlaySelected();
             listBox.SelectedIndexChanged += (s, e) => PrefetchSelected();
@@ -481,7 +481,7 @@ namespace StreamLiteApp
         {
             wideMode = !wideMode;
             outerSplit.Panel1Collapsed = wideMode;
-            innerSplit.Panel2Collapsed = wideMode;
+            innerSplit.Panel2Collapsed = wideMode || string.IsNullOrEmpty(chatChannel);
         }
 
         private void SetStatus(string text)
@@ -495,15 +495,17 @@ namespace StreamLiteApp
             if (e.Index < 0 || e.Index >= entries.Count) return;
             var entry = entries[e.Index];
             bool selected = (e.State & DrawItemState.Selected) != 0;
-            using (var bg = new SolidBrush(selected ? Color.FromArgb(62, 44, 92) : Bg))
+            bool isTwitch = (entry.Url ?? "").Contains("twitch.tv");
+            var selectedColor = isTwitch ? Color.FromArgb(62, 44, 92) : Color.FromArgb(92, 36, 36);
+            using (var bg = new SolidBrush(selected ? selectedColor : Bg))
                 e.Graphics.FillRectangle(bg, e.Bounds);
             using (var titleFont = new Font("Yu Gothic UI", 10f, FontStyle.Bold))
             using (var subFont = new Font("Yu Gothic UI", 8.5f))
             using (var fgBrush = new SolidBrush(Fg))
             using (var mutedBrush = new SolidBrush(Muted))
             {
-                var titleRect = new Rectangle(e.Bounds.X + 10, e.Bounds.Y + 5, e.Bounds.Width - 16, 40);
-                var subRect = new Rectangle(e.Bounds.X + 10, e.Bounds.Y + 45, e.Bounds.Width - 16, 18);
+                var titleRect = new Rectangle(e.Bounds.X + 10, e.Bounds.Y + 5, e.Bounds.Width - 16, 62);
+                var subRect = new Rectangle(e.Bounds.X + 10, e.Bounds.Y + 69, e.Bounds.Width - 16, 18);
                 e.Graphics.DrawString(entry.Title, titleFont, fgBrush, titleRect,
                     new StringFormat { Trimming = StringTrimming.EllipsisCharacter });
                 e.Graphics.DrawString(entry.Sub, subFont, mutedBrush, subRect,
@@ -910,7 +912,7 @@ namespace StreamLiteApp
                 var psi = new ProcessStartInfo
                 {
                     FileName = ytdlp,
-                    Arguments = "--flat-playlist --dump-json --no-warnings " + CookiesArg + targetArgs,
+                    Arguments = "--flat-playlist --dump-json --no-warnings --extractor-args \"youtube:lang=ja\" " + CookiesArg + targetArgs,
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     RedirectStandardOutput = true,
@@ -1055,6 +1057,7 @@ namespace StreamLiteApp
                 req.Headers.TryAddWithoutValidation("X-YouTube-Client-Name", "1");
                 req.Headers.TryAddWithoutValidation("X-YouTube-Client-Version", "2.20241201.00.00");
                 req.Headers.TryAddWithoutValidation("Origin", "https://www.youtube.com");
+                req.Headers.TryAddWithoutValidation("Accept-Language", "ja-JP,ja;q=0.9");
                 if (cookies.Count > 0)
                 {
                     var sb = new StringBuilder();
@@ -1501,6 +1504,8 @@ namespace StreamLiteApp
         private void CloseChatUi()
         {
             DisconnectChat();
+            // YouTube視聴中はTwitchチャット欄自体を閉じて映像を広げる
+            try { innerSplit.Panel2Collapsed = true; } catch { }
             chatChannel = "";
             chatTitle.Text = "Twitchチャット";
             chatBox.Clear();
@@ -1512,6 +1517,16 @@ namespace StreamLiteApp
         private void ConnectChat(string channel)
         {
             DisconnectChat();
+            try
+            {
+                if (!wideMode && innerSplit.Panel2Collapsed)
+                {
+                    innerSplit.Panel2Collapsed = false;
+                    int inner = innerSplit.Width;
+                    if (inner > 700) innerSplit.SplitterDistance = inner - 320;
+                }
+            }
+            catch { }
             chatChannel = channel;
             chatBox.Clear();
             chatInput.Enabled = true;
@@ -1781,6 +1796,26 @@ namespace StreamLiteApp
                 }
             }
             if (!hasLogin) return false;
+            // ホームが英語化しないよう、言語設定クッキー(PREF)を日本語に固定する
+            bool prefFound = false;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                var parts = lines[i].Split('\t');
+                if (parts.Length == 7 && parts[5] == "PREF" && parts[0].Contains("youtube"))
+                {
+                    var vals = new List<string>();
+                    foreach (var v in parts[6].Split('&'))
+                        if (!v.StartsWith("hl=") && !v.StartsWith("gl=") && v.Length > 0) vals.Add(v);
+                    vals.Add("hl=ja"); vals.Add("gl=JP");
+                    parts[6] = string.Join("&", vals);
+                    lines[i] = string.Join("\t", parts);
+                    prefFound = true;
+                }
+            }
+            if (!prefFound)
+                lines.Add(".youtube.com\tTRUE\t/\tTRUE\t"
+                    + DateTimeOffset.UtcNow.AddYears(1).ToUnixTimeSeconds()
+                    + "\tPREF\thl=ja&gl=JP");
             Directory.CreateDirectory(DataDir);
             File.WriteAllLines(CookiesPath, lines);
             File.WriteAllText(CookieStampPath, DateTime.UtcNow.ToString("o"));
