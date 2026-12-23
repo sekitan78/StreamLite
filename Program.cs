@@ -95,6 +95,7 @@ namespace StreamLiteApp
         public MainForm()
         {
             Text = "StreamLite";
+            try { using (var iconStream = typeof(MainForm).Assembly.GetManifestResourceStream("StreamLite.ico")) { if (iconStream != null) Icon = new Icon(iconStream); } } catch { }
             Size = new Size(1440, 860);
             MinimumSize = new Size(1080, 620);
             BackColor = Bg;
