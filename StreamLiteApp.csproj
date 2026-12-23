@@ -33,4 +33,7 @@
   <Target Name="DecodeIcon" BeforeTargets="BeforeBuild" Condition="!Exists('StreamLite.ico')">
     <DecodeIconTask Input="StreamLite.ico.b64" Output="StreamLite.ico" />
   </Target>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+  </ItemGroup>
 </Project>
