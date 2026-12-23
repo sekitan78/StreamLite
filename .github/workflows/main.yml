@@ -41,6 +41,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME StreamLite.zip `
-            --title "StreamLite $env:GITHUB_REF_NAME" `
-            --notes "StreamLite.zip をダウンロードして解凍し、StreamLite.exe を実行してください。初回のみ mpv / yt-dlp / Streamlink のインストールが必要です（README参照）。"
+          gh release view $env:GITHUB_REF_NAME 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:GITHUB_REF_NAME StreamLite.zip --clobber
+          } else {
+            gh release create $env:GITHUB_REF_NAME StreamLite.zip `
+              --title "StreamLite $env:GITHUB_REF_NAME" `
+              --notes "StreamLite.zip をダウンロードして解凍し、StreamLite.exe を実行してください。初回のみ mpv / yt-dlp / Streamlink のインストールが必要です（README参照）。"
+          }
