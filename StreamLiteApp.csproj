@@ -7,6 +7,7 @@
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>StreamLite</AssemblyName>
+    <ApplicationIcon>StreamLite.ico</ApplicationIcon>
     <RootNamespace>StreamLiteApp</RootNamespace>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>
@@ -14,4 +15,22 @@
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="StreamLite.ico" LogicalName="StreamLite.ico" />
+  </ItemGroup>
+  <!-- StreamLite.ico is stored as base64 text (StreamLite.ico.b64) and decoded before build -->
+  <UsingTask TaskName="DecodeIconTask" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Input ParameterType="System.String" Required="true" />
+      <Output ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        System.IO.File.WriteAllBytes(Output, System.Convert.FromBase64String(System.IO.File.ReadAllText(Input)));
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="DecodeIcon" BeforeTargets="BeforeBuild" Condition="!Exists('StreamLite.ico')">
+    <DecodeIconTask Input="StreamLite.ico.b64" Output="StreamLite.ico" />
+  </Target>
 </Project>
