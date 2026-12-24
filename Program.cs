@@ -224,6 +224,7 @@ namespace StreamLiteApp
                 SplitterDistance = 700,
                 BackColor = Bg,
             };
+            outerSplit.SplitterMoved += (s2, e2) => listBox.Invalidate();
             outerSplit.Panel2.Controls.Add(innerSplit);
             rootLayout.Controls.Add(outerSplit, 0, 1);
 
@@ -305,6 +306,10 @@ namespace StreamLiteApp
             listBox.HorizontalScrollbar = false;
             listBox.ItemHeight = 92;
             listBox.DrawItem += DrawListItem;
+            // リサイズ時の描き残し防止にダブルバッファを有効化
+            typeof(Control).GetProperty("DoubleBuffered",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?.SetValue(listBox, true);
             listBox.DoubleClick += (s, e) => PlaySelected();
             listBox.SelectedIndexChanged += (s, e) => PrefetchSelected();
             listBox.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) PlaySelected(); };
@@ -499,6 +504,7 @@ namespace StreamLiteApp
             bool selected = (e.State & DrawItemState.Selected) != 0;
             bool isTwitch = (entry.Url ?? "").Contains("twitch.tv");
             var selectedColor = isTwitch ? Color.FromArgb(62, 44, 92) : Color.FromArgb(92, 36, 36);
+            e.Graphics.SetClip(e.Bounds);
             using (var bg = new SolidBrush(selected ? selectedColor : Bg))
                 e.Graphics.FillRectangle(bg, e.Bounds);
             using (var titleFont = new Font("Yu Gothic UI", 10f, FontStyle.Bold))
@@ -521,12 +527,61 @@ namespace StreamLiteApp
                 }
                 var titleRect = new Rectangle(textX, e.Bounds.Y + 5, e.Bounds.Right - textX - 6, 58);
                 var subRect = new Rectangle(textX, e.Bounds.Y + 69, e.Bounds.Right - textX - 6, 18);
-                // GDI+のDrawStringは省略記号付きだと文字間隔が崩れるためTextRendererを使う
-                TextRenderer.DrawText(e.Graphics, entry.Title, titleFont, titleRect, Fg,
-                    TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                TextRenderer.DrawText(e.Graphics, entry.Sub, subFont, subRect, Muted,
-                    TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+                // 省略記号付き描画は文字が二重に描かれるため、自前で折り返し・省略する
+                TextRenderer.DrawText(e.Graphics, WrapText(entry.Title, titleFont, titleRect.Width, 3),
+                    titleFont, titleRect, Fg, TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(e.Graphics, WrapText(entry.Sub, subFont, subRect.Width, 1),
+                    subFont, subRect, Muted, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             }
+        }
+
+        private readonly Dictionary<string, string> wrapCache = new Dictionary<string, string>();
+
+        // 指定幅・行数に収まるよう折り返し、超える分は末尾を…にする
+        private string WrapText(string text, Font font, int width, int maxLines)
+        {
+            if (string.IsNullOrEmpty(text) || width <= 10) return text ?? "";
+            string key = width + "|" + maxLines + "|" + font.Size + "|" + text;
+            lock (wrapCache)
+            {
+                if (wrapCache.TryGetValue(key, out var cached)) return cached;
+            }
+            var lines = new List<string>();
+            string rest = text.Replace("\r", " ").Replace("\n", " ");
+            while (rest.Length > 0 && lines.Count < maxLines)
+            {
+                if (TextRenderer.MeasureText(rest, font).Width <= width)
+                {
+                    lines.Add(rest);
+                    rest = "";
+                    break;
+                }
+                int fit = 1;
+                while (fit < rest.Length &&
+                       TextRenderer.MeasureText(rest.Substring(0, fit + 1), font).Width <= width)
+                    fit++;
+                if (lines.Count == maxLines - 1)
+                {
+                    string last = rest.Substring(0, fit);
+                    while (last.Length > 0 &&
+                           TextRenderer.MeasureText(last + "…", font).Width > width)
+                        last = last.Substring(0, last.Length - 1);
+                    lines.Add(last + "…");
+                    rest = "";
+                }
+                else
+                {
+                    lines.Add(rest.Substring(0, fit));
+                    rest = rest.Substring(fit).TrimStart();
+                }
+            }
+            string result = string.Join("\n", lines);
+            lock (wrapCache)
+            {
+                if (wrapCache.Count > 500) wrapCache.Clear();
+                wrapCache[key] = result;
+            }
+            return result;
         }
 
         private readonly Dictionary<string, Image> thumbCache = new Dictionary<string, Image>();
@@ -559,11 +614,7 @@ namespace StreamLiteApp
                             g.DrawImage(src, 0, 0, 128, 72);
                         lock (thumbCache) thumbCache[url] = bmp;
                     }
-                    BeginInvoke(new Action(() =>
-                    {
-                        if (index >= 0 && index < listBox.Items.Count)
-                            listBox.Invalidate(listBox.GetItemRectangle(index));
-                    }));
+                    BeginInvoke(new Action(() => listBox.Invalidate()));
                 }
                 catch { }
                 finally { lock (thumbCache) thumbLoading.Remove(url); }
@@ -573,6 +624,7 @@ namespace StreamLiteApp
 
         private void SetEntries(string mode, string title, List<ListEntry> newEntries)
         {
+            lock (wrapCache) wrapCache.Clear();
             lock (thumbCache)
             {
                 foreach (var img in thumbCache.Values) img.Dispose();
