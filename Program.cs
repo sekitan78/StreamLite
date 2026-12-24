@@ -37,6 +37,7 @@ namespace StreamLiteApp
         public string Sub = "";
         public string Url = "";
         public string Channel = ""; // twitch channel login, empty for youtube
+        public string ThumbUrl = "";
     }
 
     internal sealed class TwitchConfig
@@ -505,17 +506,78 @@ namespace StreamLiteApp
             using (var fgBrush = new SolidBrush(Fg))
             using (var mutedBrush = new SolidBrush(Muted))
             {
-                var titleRect = new Rectangle(e.Bounds.X + 10, e.Bounds.Y + 5, e.Bounds.Width - 16, 62);
-                var subRect = new Rectangle(e.Bounds.X + 10, e.Bounds.Y + 69, e.Bounds.Width - 16, 18);
+                int textX = e.Bounds.X + 10;
+                var thumb = GetThumbnail(entry, e.Index);
+                if (thumb != null)
+                {
+                    e.Graphics.DrawImage(thumb, e.Bounds.X + 8, e.Bounds.Y + 10, 128, 72);
+                    textX = e.Bounds.X + 146;
+                }
+                else if (!string.IsNullOrEmpty(entry.ThumbUrl) || (entry.Url ?? "").Contains("v="))
+                {
+                    using (var ph = new SolidBrush(PanelBg))
+                        e.Graphics.FillRectangle(ph, e.Bounds.X + 8, e.Bounds.Y + 10, 128, 72);
+                    textX = e.Bounds.X + 146;
+                }
+                var titleRect = new Rectangle(textX, e.Bounds.Y + 5, e.Bounds.Right - textX - 6, 58);
+                var subRect = new Rectangle(textX, e.Bounds.Y + 69, e.Bounds.Right - textX - 6, 18);
                 e.Graphics.DrawString(entry.Title, titleFont, fgBrush, titleRect,
-                    new StringFormat { Trimming = StringTrimming.EllipsisCharacter });
+                    new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.LineLimit });
                 e.Graphics.DrawString(entry.Sub, subFont, mutedBrush, subRect,
                     new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap });
             }
         }
 
+        private readonly Dictionary<string, Image> thumbCache = new Dictionary<string, Image>();
+        private readonly HashSet<string> thumbLoading = new HashSet<string>();
+
+        private Image GetThumbnail(ListEntry entry, int index)
+        {
+            string url = entry.ThumbUrl;
+            if (string.IsNullOrEmpty(url))
+            {
+                var m = Regex.Match(entry.Url ?? "", @"[?&]v=([A-Za-z0-9_-]{6,})");
+                if (m.Success) url = "https://i.ytimg.com/vi/" + m.Groups[1].Value + "/mqdefault.jpg";
+            }
+            if (string.IsNullOrEmpty(url)) return null;
+            lock (thumbCache)
+            {
+                if (thumbCache.TryGetValue(url, out var img)) return img;
+                if (!thumbLoading.Add(url)) return null;
+            }
+            Task.Run(async () =>
+            {
+                try
+                {
+                    byte[] bytes = await Http.GetByteArrayAsync(url);
+                    using (var ms = new MemoryStream(bytes))
+                    using (var src = Image.FromStream(ms))
+                    {
+                        var bmp = new Bitmap(128, 72);
+                        using (var g = Graphics.FromImage(bmp))
+                            g.DrawImage(src, 0, 0, 128, 72);
+                        lock (thumbCache) thumbCache[url] = bmp;
+                    }
+                    BeginInvoke(new Action(() =>
+                    {
+                        if (index >= 0 && index < listBox.Items.Count)
+                            listBox.Invalidate(listBox.GetItemRectangle(index));
+                    }));
+                }
+                catch { }
+                finally { lock (thumbCache) thumbLoading.Remove(url); }
+            });
+            return null;
+        }
+
         private void SetEntries(string mode, string title, List<ListEntry> newEntries)
         {
+            lock (thumbCache)
+            {
+                foreach (var img in thumbCache.Values) img.Dispose();
+                thumbCache.Clear();
+                thumbLoading.Clear();
+            }
             listMode = mode;
             listTitle.Text = title;
             entries.Clear();
@@ -1029,6 +1091,7 @@ namespace StreamLiteApp
                                     Url = isPlaylist
                                         ? (entryUrl.StartsWith("http") ? entryUrl : "https://www.youtube.com/playlist?list=" + id)
                                         : "https://www.youtube.com/watch?v=" + id,
+                                ThumbUrl = isPlaylist ? "" : "https://i.ytimg.com/vi/" + id + "/mqdefault.jpg",
                                 });
                             }
                         }
@@ -1247,6 +1310,7 @@ namespace StreamLiteApp
                                 Url = isPlaylist
                                     ? "https://www.youtube.com/playlist?list=" + id
                                     : "https://www.youtube.com/watch?v=" + id,
+                                ThumbUrl = isPlaylist ? "" : "https://i.ytimg.com/vi/" + id + "/mqdefault.jpg",
                             });
                         }
                         continue;
@@ -1286,6 +1350,7 @@ namespace StreamLiteApp
                                 Title = title,
                                 Sub = sub,
                                 Url = "https://www.youtube.com/watch?v=" + id,
+                                    ThumbUrl = "https://i.ytimg.com/vi/" + id + "/mqdefault.jpg",
                             });
                         }
                         continue;
@@ -1424,6 +1489,7 @@ namespace StreamLiteApp
                                 Sub = (isLive ? "配信中" : "オフライン") + (string.IsNullOrEmpty(game) ? "" : "  " + game) + "  @" + login,
                                 Url = "https://www.twitch.tv/" + login,
                                 Channel = login,
+                                ThumbUrl = GetStr(c, "thumbnail_url"),
                             };
                             (isLive ? live : offline).Add(entry);
                         }
@@ -1480,6 +1546,7 @@ namespace StreamLiteApp
                                         Sub = "視聴者 " + viewers + "人  " + GetStr(s, "game_name"),
                                         Url = "https://www.twitch.tv/" + login,
                                         Channel = login,
+                                        ThumbUrl = GetStr(s, "thumbnail_url").Replace("{width}", "320").Replace("{height}", "180"),
                                     });
                                 }
                                 SetEntries("live", "フォロー中の配信中（" + results.Count + "件）", results);
