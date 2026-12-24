@@ -79,6 +79,7 @@ namespace StreamLiteApp
         private string listMode = "live"; // live | youtube | favorites
         private TwitchConfig config = new TwitchConfig();
         private Process playerProcess;      // mpv (youtube) or streamlink (twitch)
+        private int playbackGen;
         private string ipcPipeName = "";
         private string currentUrl = "";
         private string currentChannel = "";
@@ -581,7 +582,7 @@ namespace StreamLiteApp
                 + " --hwdec=auto --vd-lavc-threads=4"
                 + " --demuxer-max-bytes=64MiB --demuxer-max-back-bytes=16MiB --demuxer-readahead-secs=20"
                 + " --scale=bilinear --cscale=bilinear --dscale=bilinear"
-                + " --force-window=yes --keep-open=yes --volume=" + currentVolume + (muted ? " --mute=yes" : "");
+                + " --force-window=yes --keep-open=no --volume=" + currentVolume + (muted ? " --mute=yes" : "");
         }
 
 
@@ -655,8 +656,27 @@ namespace StreamLiteApp
             if (entry == null) return;
             if (!string.IsNullOrEmpty(entry.Channel))
                 PlayTwitch(entry.Channel, entry.Title);
+            else if (IsPlaylistUrl(entry.Url))
+                _ = ExpandPlaylistAsync(entry.Url, entry.Title);
             else
                 PlayYouTube(entry.Url, entry.Title);
+        }
+
+        private static bool IsPlaylistUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return false;
+            if (url.Contains("/playlist?")) return true;
+            return url.Contains("list=") && !url.Contains("v=");
+        }
+
+        // 再生リストの中身を一覧に展開する。展開後の再生は終わると自動で次へ進む。
+        private async Task ExpandPlaylistAsync(string url, string title)
+        {
+            await FetchYouTubeListAsync(
+                "--playlist-end 200 \"" + url.Replace("\"", "") + "\"",
+                "再生リスト: " + title,
+                "再生リストを読み込んでいます...",
+                "playlist");
         }
 
         private void PlaySelected()
@@ -705,6 +725,64 @@ namespace StreamLiteApp
             currentVideoId = idMatch.Success ? idMatch.Groups[1].Value : "";
             nowPlayingLabel.Text = "再生中: " + title;
             SetStatus("YouTubeを再生しています。");
+            int gen = playbackGen;
+            ScheduleMarkWatched(url, gen);
+            MonitorPlaybackEnd(gen);
+        }
+
+        // 30秒以上再生が続いたら視聴履歴に記録する（ホームのおすすめに反映させる）
+        private void ScheduleMarkWatched(string url, int gen)
+        {
+            if (!HasCookies && string.IsNullOrEmpty(config.CookieBrowser)) return;
+            string watchUrl = Regex.Replace(url, @"[?&]list=[^&]*", "");
+            Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(30000);
+                    if (gen != playbackGen) return;
+                    string ytdlp = ResolveTool("yt-dlp");
+                    if (ytdlp == null) return;
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = ytdlp,
+                        Arguments = "--skip-download --mark-watched --no-warnings " + CookiesArg + "\"" + watchUrl + "\"",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    };
+                    using (var proc = Process.Start(psi)) proc.WaitForExit(30000);
+                }
+                catch { }
+            });
+        }
+
+        // 再生終了を検知し、再生リスト表示中なら次の動画へ自動で進む
+        private void MonitorPlaybackEnd(int gen)
+        {
+            var proc = playerProcess;
+            if (proc == null) return;
+            Task.Run(() =>
+            {
+                try { proc.WaitForExit(); } catch { return; }
+                if (gen != playbackGen) return;
+                BeginInvoke(new Action(() =>
+                {
+                    if (gen != playbackGen) return;
+                    if (listMode == "playlist")
+                    {
+                        int next = listBox.SelectedIndex + 1;
+                        if (next >= 0 && next < entries.Count)
+                        {
+                            listBox.SelectedIndex = next;
+                            PlayEntry(entries[next]);
+                            return;
+                        }
+                    }
+                    nowPlayingLabel.Text = "";
+                    videoHint.Visible = true;
+                    SetStatus("再生が終わりました。");
+                }));
+            });
         }
 
         private void PlayTwitch(string channel, string title)
@@ -759,6 +837,7 @@ namespace StreamLiteApp
 
         private void StopPlayback()
         {
+            playbackGen++;
             SendIpc("[\"quit\"]");
             if (playerProcess != null)
             {
@@ -866,7 +945,8 @@ namespace StreamLiteApp
             }
             if (Regex.IsMatch(text, @"youtube\.com/|youtu\.be/"))
             {
-                PlayYouTube(text, text);
+                if (IsPlaylistUrl(text)) await ExpandPlaylistAsync(text, "再生リスト");
+                else PlayYouTube(text, text);
                 return;
             }
             await SearchYouTubeAsync(text);
@@ -901,7 +981,7 @@ namespace StreamLiteApp
                 "登録チャンネルの新着を取得中...");
         }
 
-        private async Task FetchYouTubeListAsync(string targetArgs, string listTitleText, string statusText)
+        private async Task FetchYouTubeListAsync(string targetArgs, string listTitleText, string statusText, string mode = "youtube")
         {
             string ytdlp = ResolveTool("yt-dlp");
             if (ytdlp == null) { SetStatus("yt-dlpが見つかりません。winget install yt-dlp.yt-dlp で入れてください。"); return; }
@@ -940,11 +1020,15 @@ namespace StreamLiteApp
                                 if (r.TryGetProperty("view_count", out var vc) && vc.ValueKind == JsonValueKind.Number)
                                     sub += "  " + FormatCount(vc.GetDouble()) + "回再生";
                                 if (GetStr(r, "live_status") == "is_live") sub = "● ライブ中  " + sub;
+                                string entryUrl = GetStr(r, "url");
+                                bool isPlaylist = entryUrl.Contains("/playlist?") || GetStr(r, "ie_key") == "YoutubeTab";
                                 results.Add(new ListEntry
                                 {
                                     Title = title,
-                                    Sub = sub,
-                                    Url = "https://www.youtube.com/watch?v=" + id,
+                                    Sub = isPlaylist ? "再生リスト  " + sub : sub,
+                                    Url = isPlaylist
+                                        ? (entryUrl.StartsWith("http") ? entryUrl : "https://www.youtube.com/playlist?list=" + id)
+                                        : "https://www.youtube.com/watch?v=" + id,
                                 });
                             }
                         }
@@ -958,7 +1042,7 @@ namespace StreamLiteApp
                 SetStatus("取得に失敗しました: " + ex.Message);
                 return;
             }
-            SetEntries("youtube", listTitleText, results);
+            SetEntries(mode, listTitleText, results);
             SetStatus(results.Count == 0
                 ? "0件でした。クッキーの期限切れの可能性があります（設定から取り込み直し）。"
                 : results.Count + "件。ダブルクリックで再生します。");
@@ -1123,7 +1207,7 @@ namespace StreamLiteApp
                         var v = prop.Value;
                         string id = GetStr(v, "contentId");
                         string type = GetStr(v, "contentType");
-                        if (!string.IsNullOrEmpty(id) && type.Contains("VIDEO") && seen.Add(id) && id != currentVideoId
+                        if (!string.IsNullOrEmpty(id) && (type.Contains("VIDEO") || type.Contains("PLAYLIST")) && seen.Add(id) && id != currentVideoId
                             && v.TryGetProperty("metadata", out var mdWrap)
                             && mdWrap.TryGetProperty("lockupMetadataViewModel", out var md))
                         {
@@ -1155,11 +1239,14 @@ namespace StreamLiteApp
                             if (!string.IsNullOrEmpty(duration)) sub += "  " + duration;
                             if (duration.Contains("ライブ") || duration.Contains("LIVE"))
                                 sub = "● ライブ中  " + sub;
+                            bool isPlaylist = type.Contains("PLAYLIST");
                             results.Add(new ListEntry
                             {
                                 Title = title,
-                                Sub = sub,
-                                Url = "https://www.youtube.com/watch?v=" + id,
+                                Sub = isPlaylist ? "再生リスト  " + sub : sub,
+                                Url = isPlaylist
+                                    ? "https://www.youtube.com/playlist?list=" + id
+                                    : "https://www.youtube.com/watch?v=" + id,
                             });
                         }
                         continue;
