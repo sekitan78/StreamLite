@@ -521,10 +521,11 @@ namespace StreamLiteApp
                 }
                 var titleRect = new Rectangle(textX, e.Bounds.Y + 5, e.Bounds.Right - textX - 6, 58);
                 var subRect = new Rectangle(textX, e.Bounds.Y + 69, e.Bounds.Right - textX - 6, 18);
-                e.Graphics.DrawString(entry.Title, titleFont, fgBrush, titleRect,
-                    new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.LineLimit });
-                e.Graphics.DrawString(entry.Sub, subFont, mutedBrush, subRect,
-                    new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap });
+                // GDI+のDrawStringは省略記号付きだと文字間隔が崩れるためTextRendererを使う
+                TextRenderer.DrawText(e.Graphics, entry.Title, titleFont, titleRect, Fg,
+                    TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(e.Graphics, entry.Sub, subFont, subRect, Muted,
+                    TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             }
         }
 
