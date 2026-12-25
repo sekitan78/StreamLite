@@ -692,7 +692,9 @@ namespace StreamLiteApp
 
         private string MpvCommonArgs()
         {
+            try { Directory.CreateDirectory(DataDir); } catch { }
             return "--wid=" + videoPanel.Handle.ToInt64()
+                + " --log-file=\"" + Path.Combine(DataDir, "mpv.log") + "\"" 
                 + " --input-ipc-server=\\\\.\\pipe\\" + ipcPipeName
                 + " --hwdec=auto --vd-lavc-threads=4"
                 + " --demuxer-max-bytes=64MiB --demuxer-max-back-bytes=16MiB --demuxer-readahead-secs=20"
