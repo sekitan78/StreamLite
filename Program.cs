@@ -46,6 +46,7 @@ namespace StreamLiteApp
         public string Token = "";
         public string ClientId = "";
         public string CookieBrowser = ""; // "", "firefox", "chrome", "edge"
+        public string StartupView = "youtube-home"; // "youtube-home" | "twitch-followed"
     }
 
     internal sealed class MainForm : Form
@@ -65,6 +66,15 @@ namespace StreamLiteApp
         private readonly Panel videoPanel = new Panel();
         private readonly Label videoHint = new Label();
         private readonly Label nowPlayingLabel = new Label();
+        private readonly Panel progressBar = new Panel();
+        private static readonly Font ListTitleFont = new Font("Yu Gothic UI", 10f, FontStyle.Bold);
+        private static readonly Font ListSubFont = new Font("Yu Gothic UI", 8.5f);
+        private readonly System.Windows.Forms.Timer progressTimer = new System.Windows.Forms.Timer();
+        private double progressPos = -1;
+        private double progressDur = -1;
+        private DateTime progressShowUntil = DateTime.MinValue;
+        private bool progressHover;
+        private Form progressOverlay;
         private readonly Label chatTitle = new Label();
         private readonly RichTextBox chatBox = new RichTextBox();
         private readonly TextBox chatInput = new TextBox();
@@ -109,6 +119,31 @@ namespace StreamLiteApp
 
             KeyPreview = true;
             KeyDown += OnFormKeyDown;
+            progressTimer.Interval = 100;
+            int progressTick = 0;
+            progressTimer.Tick += (s2, e2) =>
+            {
+                if (++progressTick % 5 == 0 && playerProcess != null &&
+                    (progressHover || DateTime.Now < progressShowUntil || (progressOverlay != null && progressOverlay.Visible)))
+                    PollProgress();
+                if (progressOverlay != null && videoPanel.IsHandleCreated)
+                {
+                    var pt = videoPanel.PointToScreen(new Point(0, videoPanel.Height - 6));
+                    progressOverlay.Location = pt;
+                    progressOverlay.Size = new Size(videoPanel.Width, 6);
+                    var cur = Cursor.Position;
+                    var vrect = new Rectangle(videoPanel.PointToScreen(Point.Empty), videoPanel.Size);
+                    progressHover = cur.X >= vrect.Left && cur.X <= vrect.Right && cur.Y >= vrect.Bottom - 40 && cur.Y <= vrect.Bottom + 20;
+                    bool show = progressHover || DateTime.Now < progressShowUntil;
+                    bool wantVisible = show && playerProcess != null;
+                    if (progressOverlay.Visible != wantVisible)
+                    {
+                        progressOverlay.Visible = wantVisible;
+                        if (wantVisible) progressBar.Invalidate();
+                    }
+                }
+            };
+            progressTimer.Start();
             BuildLayout();
             LoadConfig();
             LoadFavoritesIntoList();
@@ -116,7 +151,8 @@ namespace StreamLiteApp
             Shown += async (s, e) =>
             {
                 ApplyInitialLayout();
-                await RefreshLiveListAsync();
+                if (config.StartupView == "twitch-followed") await RefreshLiveListAsync();
+                else await RefreshHomeAsync();
                 _ = RefreshCookiesInBackgroundAsync(false);
                 var cookieTimer = new System.Windows.Forms.Timer { Interval = 60 * 60 * 1000 };
                 cookieTimer.Tick += (ts, te) => { _ = RefreshCookiesInBackgroundAsync(false); };
@@ -348,6 +384,67 @@ namespace StreamLiteApp
             nowPlayingLabel.ForeColor = Fg;
             nowPlayingLabel.Padding = new Padding(10, 6, 0, 0);
             nowPlayingLabel.AutoEllipsis = true;
+            progressBar.Height = 6;
+            progressBar.Margin = new Padding(0);
+            progressBar.BackColor = Color.FromArgb(90, 90, 98);
+            progressBar.Cursor = Cursors.Hand;
+            progressBar.Paint += (s2, e2) =>
+            {
+                bool show = progressHover || DateTime.Now < progressShowUntil;
+                using (var bg = new SolidBrush(Color.Black))
+                    e2.Graphics.FillRectangle(bg, 0, 0, progressBar.Width, progressBar.Height);
+                if (!show) return;
+                using (var track = new SolidBrush(Color.FromArgb(90, 90, 90, 98)))
+                    e2.Graphics.FillRectangle(track, 0, 0, progressBar.Width, progressBar.Height);
+                if (progressDur > 0 && progressPos >= 0)
+                {
+                    int w = (int)(progressBar.Width * Math.Min(1.0, progressPos / progressDur));
+                    var c = currentUrl.Contains("twitch.tv") ? Accent : Color.FromArgb(230, 50, 50);
+                    using (var brush = new SolidBrush(Color.FromArgb(170, c)))
+                        e2.Graphics.FillRectangle(brush, 0, 0, w, progressBar.Height);
+                }
+            };
+            progressBar.MouseDown += (s2, e2) =>
+            {
+                if (progressDur > 0 && progressBar.Width > 0)
+                {
+                    SendIpc("[\"seek\"," + (progressDur * e2.X / progressBar.Width).ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + ",\"absolute\"]");
+                    progressShowUntil = DateTime.Now.AddSeconds(2);
+                    Activate();
+                }
+            };
+            progressOverlay = new Form
+            {
+                FormBorderStyle = FormBorderStyle.None,
+                ShowInTaskbar = false,
+                StartPosition = FormStartPosition.Manual,
+                BackColor = Color.Black,
+                MinimumSize = new Size(0, 0),
+                MaximumSize = new Size(10000, 6),
+                ClientSize = new Size(100, 6),
+            };
+            progressBar.Dock = DockStyle.Fill;
+            foreach (var ctl in new Control[] { progressOverlay, progressBar })
+            {
+                try
+                {
+                    typeof(Control).GetProperty("DoubleBuffered",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                        .SetValue(ctl, true);
+                }
+                catch { }
+            }
+            progressOverlay.Controls.Add(progressBar);
+            progressOverlay.KeyPreview = true;
+            progressOverlay.KeyDown += (s2, e2) =>
+            {
+                if (e2.KeyCode == Keys.Left) { Seek(e2.Shift ? -60 : -10); e2.Handled = true; }
+                else if (e2.KeyCode == Keys.Right) { Seek(e2.Shift ? 60 : 10); e2.Handled = true; }
+                else if (e2.KeyCode == Keys.Up) { SetVolume(currentVolume + 5); e2.Handled = true; }
+                else if (e2.KeyCode == Keys.Down) { SetVolume(currentVolume - 5); e2.Handled = true; }
+                else if (e2.KeyCode == Keys.Space) { TogglePause(); e2.Handled = true; e2.SuppressKeyPress = true; }
+            };
+            progressOverlay.Show(this);
             centerLayout.Controls.Add(nowPlayingLabel, 0, 1);
 
             var controls = new FlowLayoutPanel { Dock = DockStyle.Fill, BackColor = PanelBg, Padding = new Padding(6, 3, 6, 3) };
@@ -431,6 +528,74 @@ namespace StreamLiteApp
             rootLayout.Controls.Add(statusLabel, 0, 2);
         }
 
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            // 矢印キーはダイアログ移動として処理されKeyDownに来ないため、ここで捕捉する
+            if (!(ActiveControl is TextBox) && !(ActiveControl is ComboBox))
+            {
+                var code = keyData & Keys.KeyCode;
+                bool shift = (keyData & Keys.Shift) != 0;
+                if (code == Keys.Left) { Seek(shift ? -60 : -10); return true; }
+                if (code == Keys.Right) { Seek(shift ? 60 : 10); return true; }
+                if (code == Keys.Up && !(ActiveControl is ListBox)) { SetVolume(currentVolume + 5); return true; }
+                if (code == Keys.Down && !(ActiveControl is ListBox)) { SetVolume(currentVolume - 5); return true; }
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private void PollProgress()
+        {
+            if (string.IsNullOrEmpty(ipcPipeName) || playerProcess == null) return;
+            var pipeName = ipcPipeName;
+            Task.Run(() =>
+            {
+                try
+                {
+                    using (var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut))
+                    {
+                        pipe.Connect(300);
+                        var req = Encoding.UTF8.GetBytes("{\"command\":[\"get_property\",\"time-pos\"],\"request_id\":1}\n{\"command\":[\"get_property\",\"duration\"],\"request_id\":2}\n");
+                        pipe.Write(req, 0, req.Length);
+                        pipe.Flush();
+                        double pos = -1, dur = -1;
+                        var buf = new byte[4096];
+                        var sb = new StringBuilder();
+                        using (var cts = new CancellationTokenSource(600))
+                        {
+                            try
+                            {
+                                int n;
+                                while ((n = pipe.ReadAsync(buf, 0, buf.Length, cts.Token).GetAwaiter().GetResult()) > 0)
+                                {
+                                    sb.Append(Encoding.UTF8.GetString(buf, 0, n));
+                                    if (sb.ToString().Contains("\"request_id\":2")) break;
+                                }
+                            }
+                            catch { }
+                        }
+                        foreach (var line in sb.ToString().Split('\n'))
+                        {
+                            if (!line.Contains("\"error\":\"success\"")) continue;
+                            var m = System.Text.RegularExpressions.Regex.Match(line, "\"data\":([0-9.]+)");
+                            if (!m.Success) continue;
+                            double v = double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+                            if (line.Contains("\"request_id\":1")) pos = v;
+                            else if (line.Contains("\"request_id\":2")) dur = v;
+                        }
+                        BeginInvoke((Action)(() =>
+                        {
+                            if (Math.Abs(pos - progressPos) > 0.01 || Math.Abs(dur - progressDur) > 0.01)
+                            {
+                                progressPos = pos; progressDur = dur;
+                                progressBar.Invalidate();
+                            }
+                        }));
+                    }
+                }
+                catch { }
+            });
+        }
+
         private void OnFormKeyDown(object sender, KeyEventArgs e)
         {
             // 入力欄・コンボボックス操作中は通常のキー入力を優先
@@ -479,6 +644,7 @@ namespace StreamLiteApp
                 int inner = innerSplit.Width;
                 if (inner > 700)
                     innerSplit.SplitterDistance = inner - 320;
+                innerSplit.Panel2Collapsed = true;
             }
             catch { }
         }
@@ -507,11 +673,9 @@ namespace StreamLiteApp
             e.Graphics.SetClip(e.Bounds);
             using (var bg = new SolidBrush(selected ? selectedColor : Bg))
                 e.Graphics.FillRectangle(bg, e.Bounds);
-            using (var titleFont = new Font("Yu Gothic UI", 10f, FontStyle.Bold))
-            using (var subFont = new Font("Yu Gothic UI", 8.5f))
-            using (var fgBrush = new SolidBrush(Fg))
-            using (var mutedBrush = new SolidBrush(Muted))
             {
+                var titleFont = ListTitleFont;
+                var subFont = ListSubFont;
                 int textX = e.Bounds.X + 10;
                 var thumb = GetThumbnail(entry, e.Index);
                 if (thumb != null)
@@ -696,7 +860,7 @@ namespace StreamLiteApp
             return "--wid=" + videoPanel.Handle.ToInt64()
                 + " --log-file=\"" + Path.Combine(DataDir, "mpv.log") + "\"" 
                 + " --input-ipc-server=\\\\.\\pipe\\" + ipcPipeName
-                + " --hwdec=auto --vd-lavc-threads=4"
+                + " --hwdec=auto --vd-lavc-threads=4 --force-seekable=yes --hr-seek=yes"
                 + " --demuxer-max-bytes=64MiB --demuxer-max-back-bytes=16MiB --demuxer-readahead-secs=20"
                 + " --scale=bilinear --cscale=bilinear --dscale=bilinear"
                 + " --force-window=yes --keep-open=no --volume=" + currentVolume + (muted ? " --mute=yes" : "");
@@ -1035,6 +1199,8 @@ namespace StreamLiteApp
         private void Seek(int seconds)
         {
             SendIpc("[\"seek\"," + seconds + ",\"relative\"]");
+            progressShowUntil = DateTime.Now.AddSeconds(2);
+            progressBar.Invalidate();
         }
 
         private void PlayTwitchFromSearchBox()
@@ -1562,6 +1728,7 @@ namespace StreamLiteApp
 
         private async Task RefreshLiveListAsync()
         {
+            OpenChatUi();
             if (string.IsNullOrEmpty(config.Token) || string.IsNullOrEmpty(config.ClientId))
             {
                 SetEntries("live", "フォロー中の配信中", new List<ListEntry>());
@@ -1723,9 +1890,8 @@ namespace StreamLiteApp
             chatInput.PlaceholderText = "Twitch配信の再生中のみ投稿できます";
         }
 
-        private void ConnectChat(string channel)
+        private void OpenChatUi()
         {
-            DisconnectChat();
             try
             {
                 if (!wideMode && innerSplit.Panel2Collapsed)
@@ -1736,6 +1902,12 @@ namespace StreamLiteApp
                 }
             }
             catch { }
+        }
+
+        private void ConnectChat(string channel)
+        {
+            DisconnectChat();
+            OpenChatUi();
             chatChannel = channel;
             chatBox.Clear();
             chatInput.Enabled = true;
@@ -2154,7 +2326,7 @@ namespace StreamLiteApp
             using (var dialog = new Form())
             {
                 dialog.Text = "設定（Twitch / YouTube）";
-                dialog.Size = new Size(540, 790);
+                dialog.Size = new Size(540, 850);
                 dialog.Font = new Font("Yu Gothic UI", 10f);
                 dialog.BackColor = Bg;
                 dialog.ForeColor = Fg;
@@ -2301,13 +2473,27 @@ namespace StreamLiteApp
                 };
                 dialog.Controls.Add(browserBox);
 
+                var startupLabel = new Label { Text = "起動時に表示する一覧", Location = new Point(16, 655), Size = new Size(300, 22) };
+                dialog.Controls.Add(startupLabel);
+                var startupBox = new ComboBox
+                {
+                    Location = new Point(16, 680),
+                    Size = new Size(260, 28),
+                    DropDownStyle = ComboBoxStyle.DropDownList,
+                    BackColor = PanelBg,
+                    ForeColor = Fg,
+                };
+                startupBox.Items.AddRange(new object[] { "YouTube ホーム", "Twitch フォロー中" });
+                startupBox.SelectedIndex = config.StartupView == "twitch-followed" ? 1 : 0;
+                dialog.Controls.Add(startupBox);
+
                 var saveButton = MakeButton("保存", 90);
-                saveButton.Location = new Point(316, 665);
+                saveButton.Location = new Point(316, 725);
                 saveButton.DialogResult = DialogResult.OK;
                 dialog.Controls.Add(saveButton);
                 dialog.AcceptButton = saveButton;
                 var cancelButton = MakeButton("キャンセル", 100);
-                cancelButton.Location = new Point(416, 665);
+                cancelButton.Location = new Point(416, 725);
                 cancelButton.DialogResult = DialogResult.Cancel;
                 dialog.Controls.Add(cancelButton);
 
@@ -2322,6 +2508,7 @@ namespace StreamLiteApp
                         3 => "edge",
                         _ => "",
                     };
+                    config.StartupView = startupBox.SelectedIndex == 1 ? "twitch-followed" : "youtube-home";
                     config.Username = userBox.Text.Trim().ToLower();
                     config.Token = token;
                     config.ClientId = clientBox.Text.Trim();
